@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { renderMarkdown } from './renderer';
-import { buildHTML } from './template';
+import { buildHTML, buildFolderHTML } from './template';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript',
@@ -26,6 +26,7 @@ export class PreviewServer implements vscode.Disposable {
   private context: vscode.ExtensionContext;
   private trackedDocs = new Map<string, string>();
   private fileDirs = new Map<string, string>();
+  private trackedFolders = new Map<string, string[]>();
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
@@ -43,6 +44,24 @@ export class PreviewServer implements vscode.Disposable {
     const url = `http://localhost:${this.port}/?file=${encodeURIComponent(filePath)}`;
     openInSystemBrowser(url);
     vscode.window.showInformationMessage(`Markdown preview opened at ${url}`);
+  }
+
+  async openFolderInBrowser(folderPath: string, filePaths: string[]): Promise<void> {
+    if (!this.httpServer) {
+      await this.startServer();
+    }
+
+    for (const fp of filePaths) {
+      const content = fs.readFileSync(fp, 'utf-8');
+      this.trackedDocs.set(fp, content);
+      this.fileDirs.set(fp, path.dirname(fp));
+    }
+
+    this.trackedFolders.set(folderPath, filePaths);
+
+    const url = `http://localhost:${this.port}/folder?dir=${encodeURIComponent(folderPath)}`;
+    openInSystemBrowser(url);
+    vscode.window.showInformationMessage(`Folder preview opened at ${url}`);
   }
 
   notifyChange(doc: vscode.TextDocument): void {
@@ -114,6 +133,36 @@ export class PreviewServer implements vscode.Disposable {
       const result = renderMarkdown(source);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(result));
+      return;
+    }
+
+    if (url.pathname === '/folder') {
+      const dir = url.searchParams.get('dir');
+      if (!dir || !this.trackedFolders.has(dir)) {
+        res.writeHead(400);
+        res.end('Missing or unknown folder parameter.');
+        return;
+      }
+      const filePaths = this.trackedFolders.get(dir)!;
+      const folderName = dir.split(/[\\/]/).pop() || 'Folder';
+      const theme = vscode.workspace.getConfiguration('markdownWebPreview').get<string>('theme', 'auto');
+
+      let hasMermaid = false;
+      let hasMath = false;
+      for (const fp of filePaths) {
+        const src = this.trackedDocs.get(fp) || '';
+        if (!hasMermaid && /```mermaid/i.test(src)) { hasMermaid = true; }
+        if (!hasMath && (/\$\$.+?\$\$/s.test(src) || /`\$.+?\$`/.test(src) || /```(?:math|latex|katex)/i.test(src))) { hasMath = true; }
+      }
+
+      const files = filePaths.map((fp) => ({
+        abs: fp,
+        rel: path.relative(dir, fp).replace(/\\/g, '/'),
+      }));
+
+      const fullHTML = buildFolderHTML({ folderName, folderPath: dir, files, theme, hasMermaid, hasMath });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(fullHTML);
       return;
     }
 

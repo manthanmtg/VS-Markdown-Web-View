@@ -37,6 +37,11 @@
       {
         "command": "markdownWebPreview.exportHTML",
         "title": "Markdown: Export as HTML"
+      },
+      {
+        "command": "markdownWebPreview.openFolderInBrowser",
+        "title": "Markdown: Open Folder in Browser",
+        "icon": "$(globe)"
       }
     ],
     "menus": {
@@ -56,6 +61,23 @@
         {
           "when": "resourceLangId == markdown",
           "command": "markdownWebPreview.exportHTML",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "when": "resourceLangId == markdown",
+          "command": "markdownWebPreview.openInBrowser",
+          "group": "navigation"
+        },
+        {
+          "when": "resourceLangId == markdown",
+          "command": "markdownWebPreview.exportHTML",
+          "group": "navigation"
+        },
+        {
+          "when": "explorerResourceIsFolder",
+          "command": "markdownWebPreview.openFolderInBrowser",
           "group": "navigation"
         }
       ]
