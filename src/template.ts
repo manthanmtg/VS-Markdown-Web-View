@@ -884,6 +884,29 @@ body {
 }
 .toolbar button:hover { background: var(--border); }
 
+/* ── Tab Bar ──────────────────────────────── */
+.tab-bar {
+  display: flex; background: var(--bg-secondary); border-bottom: 1px solid var(--border);
+  overflow-x: auto; flex-shrink: 0; margin: 0 -48px; padding: 0 48px;
+  scrollbar-width: thin;
+}
+.tab-bar:empty { display: none; }
+.tab {
+  display: flex; align-items: center; gap: 8px; padding: 8px 16px; font-size: 13px;
+  cursor: pointer; white-space: nowrap; color: var(--text-secondary);
+  border-bottom: 2px solid transparent; transition: background 0.15s, color 0.15s;
+  flex-shrink: 0;
+}
+.tab:hover { background: var(--bg); color: var(--text); }
+.tab.active { color: var(--text); background: var(--bg); border-bottom-color: var(--link); font-weight: 500; }
+.tab-close {
+  display: flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 4px; font-size: 14px; line-height: 1;
+  opacity: 0; transition: opacity 0.15s, background 0.15s;
+}
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 0.6; }
+.tab-close:hover { opacity: 1 !important; background: var(--border); }
+
 /* ── Right Sidebar ────────────────────────── */
 .right-sidebar {
   width: 280px; min-width: 280px; padding: 20px 16px;
@@ -1045,7 +1068,7 @@ body {
   .back-to-top { right: 32px; }
 }
 @media print {
-  .right-sidebar, .toolbar, .back-to-top, .progress-bar, .settings-overlay { display: none !important; }
+  .right-sidebar, .tab-bar, .toolbar, .back-to-top, .progress-bar, .settings-overlay { display: none !important; }
   .content { max-width: 100%; padding: 0; }
   body { background: white; color: black; }
   #md-body a { color: inherit; text-decoration: underline; }
@@ -1080,6 +1103,7 @@ body {
 <div class="layout">
 
 <main class="content">
+  <div class="tab-bar" id="tab-bar"></div>
   <div class="toolbar">
     <span class="toolbar-stats" id="doc-stats"></span>
     <button onclick="openSettings()">Settings</button>
@@ -1145,7 +1169,10 @@ ${mermaidCDN}
 
 <script>
 var FOLDER_FILES = ${JSON.stringify(files)};
+var FOLDER_NAME = ${JSON.stringify(escapeHTML(folderName))};
 var currentFile = null;
+var openTabs = [];
+var activeTabPath = null;
 
 /* ── File Tree ────────────────────────────── */
 function buildFileTree() {
@@ -1202,37 +1229,109 @@ function renderTreeNode(node, container, depth) {
     el.textContent = file.name;
     el.href = '#';
     el.dataset.abs = file.abs;
-    el.onclick = function(e) { e.preventDefault(); loadFile(file.abs); };
+    el.onclick = function(e) { e.preventDefault(); openFileAsTab(file.abs); };
     container.appendChild(el);
   });
 }
 
-/* ── Load File ────────────────────────────── */
-function loadFile(absPath) {
-  currentFile = absPath;
+/* ── Tab Management ───────────────────────── */
+function openFileAsTab(absPath) {
+  var existing = openTabs.find(function(t) { return t.abs === absPath; });
+  if (existing) {
+    switchTab(absPath);
+    return;
+  }
 
-  document.querySelectorAll('.tree-file').forEach(function(f) {
-    f.classList.toggle('active', f.dataset.abs === absPath);
-  });
-
-  document.getElementById('md-body').innerHTML = '<div class="loading-placeholder">Loading&hellip;</div>';
+  var fileName = absPath.split(/[\\\\/]/).pop() || '';
+  var tab = { abs: absPath, name: fileName, data: null, scrollPos: 0 };
+  openTabs.push(tab);
 
   fetch('/api/render?file=' + encodeURIComponent(absPath))
     .then(function(r) { return r.json(); })
     .then(function(data) {
-      document.getElementById('md-body').innerHTML = data.html;
-      updateToc(data.toc);
-      updateStats(data.wordCount, data.readingTime);
-      addCopyButtons();
-      renderSpecial(data);
-      setupTocScroll();
-      window.scrollTo({ top: 0 });
-
-      var fileName = absPath.split(/[\\\\/]/).pop() || '';
-      document.title = fileName + ' — ' + ${JSON.stringify(escapeHTML(folderName))};
+      tab.data = data;
+      switchTab(absPath);
     });
 }
 
+function switchTab(absPath) {
+  var prevTab = openTabs.find(function(t) { return t.abs === activeTabPath; });
+  if (prevTab) { prevTab.scrollPos = window.scrollY; }
+
+  activeTabPath = absPath;
+  currentFile = absPath;
+
+  var tab = openTabs.find(function(t) { return t.abs === absPath; });
+  if (!tab || !tab.data) return;
+
+  document.getElementById('md-body').innerHTML = tab.data.html;
+  updateToc(tab.data.toc);
+  updateStats(tab.data.wordCount, tab.data.readingTime);
+  addCopyButtons();
+  renderSpecial(tab.data);
+  setupTocScroll();
+  renderTabBar();
+  updateActiveFileInTree();
+  window.scrollTo({ top: tab.scrollPos || 0 });
+  document.title = tab.name + ' \\u2014 ' + FOLDER_NAME;
+}
+
+function closeTab(absPath) {
+  var idx = openTabs.findIndex(function(t) { return t.abs === absPath; });
+  if (idx === -1) return;
+
+  openTabs.splice(idx, 1);
+
+  if (activeTabPath === absPath) {
+    if (openTabs.length === 0) {
+      activeTabPath = null;
+      currentFile = null;
+      document.getElementById('md-body').innerHTML = '<div class="loading-placeholder">Select a file from the sidebar</div>';
+      document.getElementById('toc-section').style.display = 'none';
+      document.getElementById('doc-stats').textContent = '';
+      document.title = FOLDER_NAME;
+      renderTabBar();
+      updateActiveFileInTree();
+      return;
+    }
+    var newIdx = Math.min(idx, openTabs.length - 1);
+    switchTab(openTabs[newIdx].abs);
+    return;
+  }
+
+  renderTabBar();
+}
+
+function renderTabBar() {
+  var bar = document.getElementById('tab-bar');
+  bar.innerHTML = '';
+
+  openTabs.forEach(function(tab) {
+    var el = document.createElement('div');
+    el.className = 'tab' + (tab.abs === activeTabPath ? ' active' : '');
+
+    var nameSpan = document.createElement('span');
+    nameSpan.textContent = tab.name;
+
+    var closeBtn = document.createElement('span');
+    closeBtn.className = 'tab-close';
+    closeBtn.innerHTML = '&times;';
+    closeBtn.onclick = function(e) { e.stopPropagation(); closeTab(tab.abs); };
+
+    el.onclick = function() { switchTab(tab.abs); };
+    el.appendChild(nameSpan);
+    el.appendChild(closeBtn);
+    bar.appendChild(el);
+  });
+}
+
+function updateActiveFileInTree() {
+  document.querySelectorAll('.tree-file').forEach(function(f) {
+    f.classList.toggle('active', f.dataset.abs === activeTabPath);
+  });
+}
+
+/* ── Rendering Helpers ────────────────────── */
 function renderSpecial(data) {
   if (typeof mermaid !== 'undefined' && data.hasMermaid) {
     mermaid.run();
@@ -1247,7 +1346,6 @@ function renderSpecial(data) {
   }
 }
 
-/* ── TOC ──────────────────────────────────── */
 function updateToc(toc) {
   var section = document.getElementById('toc-section');
   var nav = document.getElementById('toc-nav');
@@ -1285,17 +1383,22 @@ function setupTocScroll() {
 (function() {
   var es = new EventSource('/events');
   es.addEventListener('reload', function(e) {
-    if (e.data === currentFile) {
-      fetch('/api/render?file=' + encodeURIComponent(currentFile))
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
+    var changedPath = e.data;
+    var tab = openTabs.find(function(t) { return t.abs === changedPath; });
+    if (!tab) return;
+
+    fetch('/api/render?file=' + encodeURIComponent(changedPath))
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        tab.data = data;
+        if (changedPath === activeTabPath) {
           document.getElementById('md-body').innerHTML = data.html;
           updateToc(data.toc);
           updateStats(data.wordCount, data.readingTime);
           addCopyButtons();
           renderSpecial(data);
-        });
-    }
+        }
+      });
   });
 })();
 
@@ -1378,6 +1481,16 @@ function openSettings() { document.getElementById('settings-overlay').classList.
 function closeSettings() { document.getElementById('settings-overlay').classList.remove('open'); }
 document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeSettings(); });
 
+/* ── Keyboard shortcuts ───────────────────── */
+document.addEventListener('keydown', function(e) {
+  if (e.ctrlKey || e.metaKey) {
+    if (e.key === 'w') {
+      e.preventDefault();
+      if (activeTabPath) closeTab(activeTabPath);
+    }
+  }
+});
+
 /* ── Mermaid Init ─────────────────────────── */
 if (typeof mermaid !== 'undefined') {
   mermaid.initialize({
@@ -1389,7 +1502,7 @@ if (typeof mermaid !== 'undefined') {
 /* ── Init ─────────────────────────────────── */
 loadSettings();
 buildFileTree();
-if (FOLDER_FILES.length > 0) loadFile(FOLDER_FILES[0].abs);
+if (FOLDER_FILES.length > 0) openFileAsTab(FOLDER_FILES[0].abs);
 </script>
 
 </body>
